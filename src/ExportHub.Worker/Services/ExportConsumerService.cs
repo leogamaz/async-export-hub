@@ -16,6 +16,7 @@ public sealed class ExportConsumerService(
     IOptions<WorkerOptions> workerOptions,
     ILogger<ExportConsumerService> logger) : BackgroundService
 {
+    private static readonly TimeSpan RequeueDelay = TimeSpan.FromSeconds(2);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string _workerId = $"{Environment.MachineName}-{Guid.NewGuid().ToString("N")[..8]}";
 
@@ -52,7 +53,7 @@ public sealed class ExportConsumerService(
                 var consumer = new AsyncEventingBasicConsumer(channel);
                 consumer.ReceivedAsync += async (_, ea) =>
                 {
-                    await HandleMessageAsync(channel, ea, stoppingToken);
+                    await HandleDeliveryAsync(channel, ea, stoppingToken);
                 };
 
                 await channel.BasicConsumeAsync(
@@ -81,6 +82,35 @@ public sealed class ExportConsumerService(
         }
     }
 
+    /// <summary>
+    /// Settles the delivery even when processing fails unexpectedly, e.g. while the database is down.
+    /// With <c>prefetch = 1</c>, a message left unsettled would stop this worker from receiving any other.
+    /// </summary>
+    private async Task HandleDeliveryAsync(IChannel channel, BasicDeliverEventArgs ea, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await HandleMessageAsync(channel, ea, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Closing the channel on shutdown returns the message to the queue.
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not process delivery {DeliveryTag}; requeueing in {Delay}.", ea.DeliveryTag, RequeueDelay);
+            try
+            {
+                await Task.Delay(RequeueDelay, stoppingToken);
+                await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true, cancellationToken: stoppingToken);
+            }
+            catch (Exception nackEx)
+            {
+                logger.LogWarning(nackEx, "Could not requeue delivery {DeliveryTag}; the broker redelivers it once the channel closes.", ea.DeliveryTag);
+            }
+        }
+    }
+
     private async Task HandleMessageAsync(IChannel channel, BasicDeliverEventArgs ea, CancellationToken stoppingToken)
     {
         ExportRequestedMessage? message;
@@ -101,8 +131,11 @@ public sealed class ExportConsumerService(
             return;
         }
 
+        // Unique per attempt: identifies the lease and keeps attempts from sharing output files.
+        var attemptId = Guid.NewGuid().ToString("N")[..8];
+        var leaseOwner = $"{_workerId}-{attemptId}";
         var leaseDuration = TimeSpan.FromSeconds(Math.Max(30, workerOptions.Value.LeaseSeconds));
-        var (job, currentStatus) = await repository.TryClaimAsync(message.JobId, _workerId, leaseDuration, stoppingToken);
+        var (job, currentStatus) = await repository.TryClaimAsync(message.JobId, leaseOwner, leaseDuration, stoppingToken);
 
         if (job is null)
         {
@@ -127,7 +160,7 @@ public sealed class ExportConsumerService(
             await repository.SetTotalRowsAsync(job.Id, totalRows, stoppingToken);
 
             var ext = job.Format == ExportFormat.Xlsx ? ".xlsx" : ".csv";
-            var fileName = $"orders-{job.Id:N}{ext}";
+            var fileName = $"orders-{job.Id:N}-{attemptId}{ext}";
             var finalPath = Path.Combine(workerOptions.Value.StorageRootPath, fileName);
             tempPath = $"{finalPath}.tmp";
 
@@ -155,7 +188,7 @@ public sealed class ExportConsumerService(
                     }
 
                     var cancelled = await repository.UpdateProgressAndCheckCancelledAsync(
-                        job.Id, _workerId, processedRows, leaseDuration, stoppingToken);
+                        job.Id, leaseOwner, processedRows, leaseDuration, stoppingToken);
                     if (cancelled)
                     {
                         logger.LogInformation("Job {JobId} cancelled during batch processing; cleaning up temp file.", job.Id);
@@ -177,7 +210,15 @@ public sealed class ExportConsumerService(
             File.Move(tempPath, finalPath, overwrite: true);
             tempPath = null;
 
-            await repository.MarkCompletedAsync(job.Id, fileName, processedRows, stoppingToken);
+            var completed = await repository.MarkCompletedAsync(job.Id, leaseOwner, fileName, processedRows, stoppingToken);
+            if (!completed)
+            {
+                logger.LogInformation("Job {JobId} was cancelled or taken over before completion; discarding its file.", job.Id);
+                TryDelete(finalPath);
+                await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
+                return;
+            }
+
             await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
             logger.LogInformation("Completed job {JobId}: {Rows} rows -> {FileName} (attempt {Attempt}/{Max}).",
                 job.Id, processedRows, fileName, job.AttemptCount, job.MaxAttempts);
@@ -186,7 +227,7 @@ public sealed class ExportConsumerService(
         {
             TryDelete(tempPath);
             logger.LogInformation("Graceful shutdown during job {JobId}; releasing lease and requeueing.", job.Id);
-            await repository.ReleaseLeaseAsync(job.Id, _workerId, CancellationToken.None);
+            await repository.ReleaseLeaseAsync(job.Id, leaseOwner, CancellationToken.None);
             await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true, cancellationToken: CancellationToken.None);
         }
         catch (Exception ex)
@@ -205,16 +246,24 @@ public sealed class ExportConsumerService(
                 MessageId = Guid.NewGuid().ToString()
             };
 
+            bool stillOwned;
             if (decision.ShouldRetry)
             {
                 logger.LogWarning(ex, "Job {JobId} failed attempt {Attempt}/{Max}; scheduling retry in {Delay} via {RoutingKey}.",
                     job.Id, job.AttemptCount, job.MaxAttempts, decision.Delay, decision.RoutingKey);
-                await repository.MarkPendingForRetryAsync(job.Id, ex.Message, stoppingToken);
+                stillOwned = await repository.MarkPendingForRetryAsync(job.Id, leaseOwner, ex.Message, stoppingToken);
             }
             else
             {
                 logger.LogError(ex, "Job {JobId} exhausted {Max} attempts; routing to DLQ.", job.Id, job.MaxAttempts);
-                await repository.MarkFailedAsync(job.Id, ex.Message, stoppingToken);
+                stillOwned = await repository.MarkFailedAsync(job.Id, leaseOwner, ex.Message, stoppingToken);
+            }
+
+            if (!stillOwned)
+            {
+                logger.LogInformation("Job {JobId} was cancelled or taken over; dropping the failed attempt.", job.Id);
+                await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
+                return;
             }
 
             await channel.BasicPublishAsync(

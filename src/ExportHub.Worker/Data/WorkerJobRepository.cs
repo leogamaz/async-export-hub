@@ -172,10 +172,18 @@ public sealed class WorkerJobRepository(IOptions<DatabaseOptions> options)
         return status is null; // if not updated, job was cancelled or lease lost
     }
 
-    public async Task MarkCompletedAsync(Guid jobId, string filePath, int processedRows, CancellationToken ct)
+    // The final transitions below only apply while the caller still owns the lease. They return false
+    // when the job was cancelled, or taken over by another worker, in the meantime.
+
+    public async Task<bool> MarkCompletedAsync(
+        Guid jobId,
+        string leaseOwner,
+        string filePath,
+        int processedRows,
+        CancellationToken ct)
     {
         await using var conn = CreateConnection();
-        await conn.ExecuteAsync(new CommandDefinition(
+        var affected = await conn.ExecuteAsync(new CommandDefinition(
             """
             UPDATE export_jobs
             SET status = 'Completed',
@@ -185,16 +193,26 @@ public sealed class WorkerJobRepository(IOptions<DatabaseOptions> options)
                 lease_expires_at = NULL,
                 error_message = NULL,
                 completed_at = @Now
-            WHERE id = @JobId;
+            WHERE id = @JobId
+              AND status = 'Processing'
+              AND lease_owner = @LeaseOwner;
             """,
-            new { JobId = jobId, FilePath = filePath, ProcessedRows = processedRows, Now = DateTimeOffset.UtcNow },
+            new
+            {
+                JobId = jobId,
+                LeaseOwner = leaseOwner,
+                FilePath = filePath,
+                ProcessedRows = processedRows,
+                Now = DateTimeOffset.UtcNow
+            },
             cancellationToken: ct));
+        return affected > 0;
     }
 
-    public async Task MarkPendingForRetryAsync(Guid jobId, string errorMessage, CancellationToken ct)
+    public async Task<bool> MarkPendingForRetryAsync(Guid jobId, string leaseOwner, string errorMessage, CancellationToken ct)
     {
         await using var conn = CreateConnection();
-        await conn.ExecuteAsync(new CommandDefinition(
+        var affected = await conn.ExecuteAsync(new CommandDefinition(
             """
             UPDATE export_jobs
             SET status = 'Pending',
@@ -202,16 +220,18 @@ public sealed class WorkerJobRepository(IOptions<DatabaseOptions> options)
                 lease_expires_at = NULL,
                 error_message = @ErrorMessage
             WHERE id = @JobId
-              AND status = 'Processing';
+              AND status = 'Processing'
+              AND lease_owner = @LeaseOwner;
             """,
-            new { JobId = jobId, ErrorMessage = Truncate(errorMessage, 500) },
+            new { JobId = jobId, LeaseOwner = leaseOwner, ErrorMessage = Truncate(errorMessage, 500) },
             cancellationToken: ct));
+        return affected > 0;
     }
 
-    public async Task MarkFailedAsync(Guid jobId, string errorMessage, CancellationToken ct)
+    public async Task<bool> MarkFailedAsync(Guid jobId, string leaseOwner, string errorMessage, CancellationToken ct)
     {
         await using var conn = CreateConnection();
-        await conn.ExecuteAsync(new CommandDefinition(
+        var affected = await conn.ExecuteAsync(new CommandDefinition(
             """
             UPDATE export_jobs
             SET status = 'Failed',
@@ -220,10 +240,18 @@ public sealed class WorkerJobRepository(IOptions<DatabaseOptions> options)
                 error_message = @ErrorMessage,
                 completed_at = @Now
             WHERE id = @JobId
-              AND status IN ('Pending', 'Processing');
+              AND status = 'Processing'
+              AND lease_owner = @LeaseOwner;
             """,
-            new { JobId = jobId, ErrorMessage = Truncate(errorMessage, 500), Now = DateTimeOffset.UtcNow },
+            new
+            {
+                JobId = jobId,
+                LeaseOwner = leaseOwner,
+                ErrorMessage = Truncate(errorMessage, 500),
+                Now = DateTimeOffset.UtcNow
+            },
             cancellationToken: ct));
+        return affected > 0;
     }
 
     public async Task ReleaseLeaseAsync(Guid jobId, string leaseOwner, CancellationToken ct)
