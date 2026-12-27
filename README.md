@@ -1,5 +1,7 @@
 # Async Export Hub
 
+[![CI](https://github.com/leogamaz/async-export-hub/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/leogamaz/async-export-hub/actions/workflows/ci.yml)
+
 An asynchronous e-commerce order export platform built with **.NET 10**, **RabbitMQ**, **PostgreSQL**, **Angular**, and **Docker Compose**.
 
 Designed as a compact, production-style reference implementation demonstrating reliable messaging patterns: **transactional outbox**, **atomic worker leases**, **manual acknowledgements**, **exponential-backoff retry queues with DLQ**, **idempotent job creation**, **keyset-paginated batch export**, and **graceful cancellation**.
