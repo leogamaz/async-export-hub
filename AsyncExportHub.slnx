@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ExportHub.Api/ExportHub.Api.csproj" />
+    <Project Path="src/ExportHub.Contracts/ExportHub.Contracts.csproj" />
+    <Project Path="src/ExportHub.Worker/ExportHub.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ExportHub.Tests/ExportHub.Tests.csproj" />
+  </Folder>
+</Solution>

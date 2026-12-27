@@ -1,0 +1,273 @@
+<!-- Top Navigation Bar -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg fill="none" height="18" viewBox="0 0 24 24" width="18">
+          <rect fill="currentColor" height="8" rx="1.5" width="8" x="3" y="3"></rect>
+          <rect fill="currentColor" fill-opacity="0.45" height="8" rx="1.5" width="8" x="13" y="3"></rect>
+          <rect fill="currentColor" fill-opacity="0.45" height="8" rx="1.5" width="8" x="3" y="13"></rect>
+          <path d="M13 17H21M17 13L21 17L17 21" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>Async Export Hub</h1>
+        <p>Asynchronous E-Commerce Order Exports</p>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="stack-pills">
+        <span class="tech-pill">.NET 10</span>
+        <span class="tech-pill">RabbitMQ</span>
+        <span class="tech-pill">PostgreSQL</span>
+      </div>
+      <button type="button" class="refresh-pill" (click)="toggleAutoRefresh()">
+        <span class="status-dot" [class.dot-online]="autoRefresh()" [class.dot-paused]="!autoRefresh()"></span>
+        <span>{{ autoRefresh() ? 'Auto-refresh On' : 'Auto-refresh Off' }}</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="workspace">
+  <!-- 1. KPI Summary Row -->
+  <section class="kpi-grid" aria-label="Export job metrics">
+    <div class="kpi-card">
+      <div class="kpi-head">
+        <span>Total Jobs</span>
+        <span class="material-symbols-outlined kpi-icon">layers</span>
+      </div>
+      <div class="kpi-body">
+        <span class="kpi-value tabular-nums">{{ summary().total }}</span>
+        <span class="kpi-sub">All time</span>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-head">
+        <span>Active</span>
+        <span class="dot-indicator dot-info"></span>
+      </div>
+      <div class="kpi-body">
+        <span class="kpi-value tabular-nums">{{ summary().active }}</span>
+        <span class="kpi-sub text-info">Queued / processing</span>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-head">
+        <span>Completed</span>
+        <span class="dot-indicator dot-success"></span>
+      </div>
+      <div class="kpi-body">
+        <span class="kpi-value tabular-nums">{{ summary().completed }}</span>
+        <span class="kpi-sub text-success">{{ successRate() }}</span>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-head">
+        <span>Failed</span>
+        <span class="dot-indicator dot-danger"></span>
+      </div>
+      <div class="kpi-body">
+        <span class="kpi-value tabular-nums">{{ summary().failed }}</span>
+        <span class="kpi-sub text-danger">Routed to DLQ</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. New Export Request Card -->
+  <section class="card form-card" aria-label="New Export Request">
+    <div class="form-header">
+      <h2>New Export Request</h2>
+      <span class="muted">Dispatch asynchronous worker job via RabbitMQ</span>
+    </div>
+
+    <form class="export-form" (ngSubmit)="queueExport()">
+      <div class="field">
+        <label>Format</label>
+        <div class="segmented" role="group" aria-label="Export format">
+          <button
+            type="button"
+            class="seg-btn"
+            [class.active]="format === 'Csv'"
+            (click)="setFormat('Csv')">
+            CSV
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            [class.active]="format === 'Xlsx'"
+            (click)="setFormat('Xlsx')">
+            XLSX
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="from-date">From Date</label>
+        <input id="from-date" name="fromDate" type="date" class="control mono" [(ngModel)]="fromDate" />
+      </div>
+
+      <div class="field">
+        <label for="to-date">To Date</label>
+        <input id="to-date" name="toDate" type="date" class="control mono" [(ngModel)]="toDate" />
+      </div>
+
+      <div class="field">
+        <label for="order-status">Order Status</label>
+        <select id="order-status" name="statusFilter" class="control" [(ngModel)]="statusFilter">
+          <option value="">All Statuses</option>
+          @for (st of orderStatuses; track st) {
+            <option [value]="st">{{ st }}</option>
+          }
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="region">Region</label>
+        <select id="region" name="regionFilter" class="control" [(ngModel)]="regionFilter">
+          <option value="">All Regions</option>
+          @for (reg of regions; track reg) {
+            <option [value]="reg">{{ reg }}</option>
+          }
+        </select>
+      </div>
+
+      <div class="field field-submit">
+        <button type="submit" class="btn-primary" [disabled]="submitting()">
+          <span class="material-symbols-outlined">add_task</span>
+          <span>{{ submitting() ? 'Queuing…' : 'Queue Export' }}</span>
+        </button>
+      </div>
+
+      <div class="form-footer">
+        <label class="toggle">
+          <input type="checkbox" name="simulateFailure" [(ngModel)]="simulateFailure" />
+          <span class="toggle-track"></span>
+          <span class="toggle-label">Simulate transient failure (demo retry / DLQ)</span>
+        </label>
+
+        @if (feedback(); as fb) {
+          <span class="feedback" [class.fb-success]="fb.type === 'success'" [class.fb-error]="fb.type === 'error'">
+            {{ fb.text }}
+          </span>
+        }
+      </div>
+    </form>
+  </section>
+
+  <!-- 3. Export Jobs Data Table -->
+  <section class="card table-card" aria-label="Export Jobs">
+    <div class="table-header">
+      <div class="table-title">
+        <h2>Export Jobs</h2>
+        <span class="count-pill tabular-nums">{{ totalCount() }}</span>
+      </div>
+      <button type="button" class="btn-secondary" (click)="manualRefresh()" aria-label="Refresh export jobs">
+        <span class="material-symbols-outlined" [class.spin]="refreshing()">refresh</span>
+        <span>Refresh</span>
+      </button>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Job ID</th>
+            <th>Format</th>
+            <th>Filters</th>
+            <th>Status</th>
+            <th class="col-progress">Progress</th>
+            <th>Attempts</th>
+            <th>Created</th>
+            <th class="text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          @if (loading() && jobs().length === 0) {
+            <tr>
+              <td colspan="8" class="empty-cell">Loading export jobs…</td>
+            </tr>
+          } @else if (jobs().length === 0) {
+            <tr>
+              <td colspan="8" class="empty-cell">
+                No export jobs yet. Use <strong>Queue Export</strong> above to dispatch your first asynchronous job.
+              </td>
+            </tr>
+          } @else {
+            @for (job of jobs(); track job.id) {
+              <tr>
+                <td class="mono cell-id">{{ shortId(job.id) }}</td>
+                <td>
+                  <span class="format-badge">{{ job.format.toUpperCase() }}</span>
+                </td>
+                <td>
+                  <span class="filter-chip">{{ filterLabel(job) }}</span>
+                </td>
+                <td>
+                  <div class="status-cell">
+                    <span class="status-badge" [class]="'status-' + job.status.toLowerCase()">
+                      <span class="badge-dot" [class.pulse]="job.status === 'Processing'"></span>
+                      {{ job.status }}
+                    </span>
+                    @if (job.errorMessage && job.status === 'Failed') {
+                      <span class="error-note">{{ job.errorMessage }}</span>
+                    }
+                  </div>
+                </td>
+                <td>
+                  <div class="progress-wrap">
+                    <div class="progress-track">
+                      <div
+                        class="progress-bar"
+                        [class]="'bar-' + job.status.toLowerCase()"
+                        [style.width.%]="job.progressPercent">
+                      </div>
+                    </div>
+                    <span class="progress-label mono tabular-nums">{{ progressText(job) }}</span>
+                  </div>
+                </td>
+                <td class="mono tabular-nums" [class.text-danger]="job.status === 'Failed'">
+                  {{ job.attemptCount }} / {{ job.maxAttempts }}
+                </td>
+                <td class="muted nowrap">{{ relativeTime(job.createdAt) }}</td>
+                <td class="text-right nowrap">
+                  @if (job.status === 'Completed') {
+                    <a class="btn-action btn-download" [href]="downloadUrl(job)" download>
+                      <span class="material-symbols-outlined">download</span>
+                      <span>Download</span>
+                    </a>
+                  } @else if (job.status === 'Pending' || job.status === 'Processing') {
+                    <button type="button" class="btn-action" (click)="cancelJob(job)">
+                      <span class="material-symbols-outlined">close</span>
+                      <span>Cancel</span>
+                    </button>
+                  } @else {
+                    <button type="button" class="btn-action" (click)="retryJob(job)">
+                      <span class="material-symbols-outlined">replay</span>
+                      <span>Retry</span>
+                    </button>
+                  }
+                </td>
+              </tr>
+            }
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <div class="table-footer">
+      <span class="muted">
+        Showing <strong class="mono text-strong">{{ rangeLabel() }}</strong> of
+        <strong class="mono text-strong">{{ totalCount() }}</strong> jobs
+      </span>
+      <div class="pager">
+        <button type="button" class="btn-secondary btn-sm" [disabled]="page() <= 1" (click)="prevPage()">Previous</button>
+        <button type="button" class="btn-secondary btn-sm" [disabled]="!hasNextPage()" (click)="nextPage()">Next</button>
+      </div>
+    </div>
+  </section>
+</main>

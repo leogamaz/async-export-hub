@@ -1,0 +1,52 @@
+:root {
+  --surface: #faf8ff;
+  --surface-card: #ffffff;
+  --surface-subtle: #f2f3ff;
+  --surface-high: #e2e7ff;
+  --border: #c7c4d8;
+  --border-soft: #e2e8f0;
+  --text: #131b2e;
+  --text-secondary: #464555;
+  --text-muted: #64748b;
+  --primary: #4f46e5;
+  --primary-hover: #3525cd;
+  --primary-tint: #eef2ff;
+  --success: #006c49;
+  --success-bg: #dcfce7;
+  --info: #004598;
+  --info-fill: #005cc6;
+  --info-bg: #d8e2ff;
+  --danger: #ba1a1a;
+  --danger-bg: #ffdad6;
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.material-symbols-outlined {
+  font-size: 18px;
+  line-height: 1;
+  vertical-align: middle;
+  user-select: none;
+}

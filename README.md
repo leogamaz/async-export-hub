@@ -1,0 +1,79 @@
+# Async Export Hub
+
+An asynchronous e-commerce order export platform built with **.NET 10**, **RabbitMQ**, **PostgreSQL**, **Angular**, and **Docker Compose**.
+
+Designed as a compact, production-style reference implementation demonstrating reliable messaging patterns: **transactional outbox**, **atomic worker leases**, **manual acknowledgements**, **exponential-backoff retry queues with DLQ**, **idempotent job creation**, **keyset-paginated batch export**, and **graceful cancellation**.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Angular Dashboard<br/>(Nginx :4200)"] -->|"/api/v1/exports"| API["ExportHub.Api<br/>(.NET 10 :5000)"]
+    API -->|"1. Tx: job + outbox"| PG[("PostgreSQL 16<br/>(orders, export_jobs, outbox)")]
+    API -->|"2. Outbox Relay<br/>(publisher confirms)"| RMQ["RabbitMQ<br/>exports.exchange → exports.jobs"]
+    RMQ -->|"3. Manual ack<br/>prefetch = 1"| W["ExportHub.Worker<br/>(.NET 10 BackgroundService)"]
+    W -->|"4. Atomic lease +<br/>500-row batches"| PG
+    W -->|"5. CSV / XLSX"| VOL[("Shared Volume<br/>exports_data")]
+    API -.->|"Download stream"| VOL
+    W -.->|"Transient error"| RETRY["Retry Queues (TTL)<br/>5s → 15s → 45s"]
+    RETRY -.->|"Dead-letter back"| RMQ
+    W -.->|"Exhausted attempts"| DLQ["exports.dlq"]
+```
+
+## Key Engineering Decisions
+
+- **Transactional Outbox (`outbox_messages`)** — `POST /api/v1/exports` writes the `export_jobs` row and the `outbox_messages` row inside a single PostgreSQL transaction and returns `202 Accepted`. A background relay inside the API publishes pending messages with RabbitMQ publisher confirms and marks `published_at`.
+- **Atomic Worker Lease** — Before processing, the worker executes a conditional `UPDATE` checking status and `lease_expires_at`. Two worker instances never process the same job concurrently. Leases are extended on every 500-row batch and released on graceful shutdown (`SIGTERM`).
+- **Explicit RabbitMQ Topology** — Direct exchanges and durable queues with manual acknowledgements (`prefetch = 1`). Failed jobs are routed through TTL-based retry queues (`5s`, `15s`, `45s`) before landing in `exports.dlq` after `max_attempts` (default `3`).
+- **Idempotency** — Clients can pass `Idempotency-Key` on `POST /api/v1/exports` to safely retry requests without creating duplicate export jobs.
+- **Keyset-Paginated Batch Writers** — Orders are read in 500-row batches (`WHERE id > @lastId ORDER BY id LIMIT 500`) and streamed into UTF-8 **CSV** (with RFC 4180 escaping) or **ClosedXML XLSX** temp files, then atomically renamed on completion.
+- **Demo Failure Simulation** — Toggle *"Simulate transient failure (demo retry / DLQ)"* in the UI (or pass `"simulateFailure": true`) to watch the retry counter climb from `1/3` to `3/3` and route to the DLQ.
+- **Automatic Seed Data** — On first startup, the API initializes the schema and seeds **5,000 synthetic e-commerce orders** using PostgreSQL binary `COPY` (idempotent).
+
+## Project Structure
+
+```text
+async-export-hub/
+├── src/
+│   ├── ExportHub.Contracts/   # Enums, DTOs, state machine, retry policy & RabbitMQ topology
+│   ├── ExportHub.Api/         # ASP.NET Core (.NET 10), Dapper/Npgsql, outbox relay & Swagger
+│   └── ExportHub.Worker/      # BackgroundService consumer, atomic lease & CSV/XLSX writers
+├── tests/
+│   └── ExportHub.Tests/       # xUnit tests (policies, state transitions, CSV/XLSX writers)
+├── web/                       # Angular standalone dashboard (UI designed with Google Stitch)
+└── docker-compose.yml         # postgres, rabbitmq, api, worker, web
+```
+
+## Quick Start
+
+```bash
+docker compose up --build
+```
+
+Once healthy:
+
+| Service | URL |
+| --- | --- |
+| Angular Dashboard | http://localhost:4200 |
+| REST API / Swagger | http://localhost:5000/swagger |
+| Health Check | http://localhost:5000/health |
+| RabbitMQ Management | http://localhost:15672 (`guest` / `guest`) |
+
+## REST API
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/api/v1/exports` | Queue a new export job (`Csv` or `Xlsx`, optional filters & `Idempotency-Key` header) |
+| `GET` | `/api/v1/exports` | List export jobs (paginated) with summary KPIs |
+| `GET` | `/api/v1/exports/{id}` | Get a single job's status and progress |
+| `GET` | `/api/v1/exports/{id}/download` | Stream the completed CSV/XLSX file |
+| `POST` | `/api/v1/exports/{id}/cancel` | Cancel a `Pending` or `Processing` job |
+| `POST` | `/api/v1/exports/{id}/retry` | Re-queue a `Failed` or `Cancelled` job via outbox |
+
+## Running Tests
+
+No external broker or database is required to run the unit test suite:
+
+```bash
+dotnet test -c Release
+```

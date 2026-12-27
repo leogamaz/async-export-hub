@@ -1,0 +1,91 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-exporthub}
+      POSTGRES_USER: ${POSTGRES_USER:-exporthub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-exporthub_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-exporthub} -d ${POSTGRES_DB:-exporthub}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-guest}
+    ports:
+      - "5672:5672"
+      - "${RABBITMQ_MGMT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: src/ExportHub.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      EnableSwagger: ${ENABLE_SWAGGER:-true}
+      Database__ConnectionString: Host=postgres;Port=5432;Database=${POSTGRES_DB:-exporthub};Username=${POSTGRES_USER:-exporthub};Password=${POSTGRES_PASSWORD:-exporthub_dev_password}
+      Database__SeedOrderCount: 5000
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__Username: ${RABBITMQ_DEFAULT_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_DEFAULT_PASS:-guest}
+      ExportStorage__RootPath: /data/exports
+    ports:
+      - "${API_PORT:-5000}:8080"
+    volumes:
+      - exports_data:/data/exports
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: src/ExportHub.Worker/Dockerfile
+    environment:
+      Database__ConnectionString: Host=postgres;Port=5432;Database=${POSTGRES_DB:-exporthub};Username=${POSTGRES_USER:-exporthub};Password=${POSTGRES_PASSWORD:-exporthub_dev_password}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: 5672
+      RabbitMq__Username: ${RABBITMQ_DEFAULT_USER:-guest}
+      RabbitMq__Password: ${RABBITMQ_DEFAULT_PASS:-guest}
+      Worker__BatchSize: 500
+      Worker__LeaseSeconds: 120
+      Worker__StorageRootPath: /data/exports
+    volumes:
+      - exports_data:/data/exports
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    ports:
+      - "${WEB_PORT:-4200}:80"
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  exports_data:
