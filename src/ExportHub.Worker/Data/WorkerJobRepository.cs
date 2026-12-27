@@ -108,8 +108,29 @@ public sealed class WorkerJobRepository(IOptions<DatabaseOptions> options)
             LIMIT @BatchSize;
             """;
 
-        var rows = await conn.QueryAsync<OrderRow>(new CommandDefinition(sql, parameters, cancellationToken: ct));
-        return rows.ToList();
+        var rows = await conn.QueryAsync<OrderDbRow>(new CommandDefinition(sql, parameters, cancellationToken: ct));
+        return rows.Select(r => new OrderRow(
+            r.Id,
+            r.OrderNumber,
+            r.CustomerName,
+            r.CustomerEmail,
+            r.Status,
+            r.Region,
+            r.TotalAmount,
+            new DateTimeOffset(DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc))))
+            .ToList();
+    }
+
+    private sealed class OrderDbRow
+    {
+        public long Id { get; set; }
+        public string OrderNumber { get; set; } = string.Empty;
+        public string CustomerName { get; set; } = string.Empty;
+        public string CustomerEmail { get; set; } = string.Empty;
+        public string Status { get; set; } = string.Empty;
+        public string Region { get; set; } = string.Empty;
+        public decimal TotalAmount { get; set; }
+        public DateTime CreatedAt { get; set; }
     }
 
     public async Task SetTotalRowsAsync(Guid jobId, int totalRows, CancellationToken ct)
