@@ -32,17 +32,10 @@ public sealed class ExportsController(
             ? request.IdempotencyKey
             : idempotencyHeader;
 
-        if (!string.IsNullOrWhiteSpace(idempotencyKey))
-        {
-            var existing = await repository.GetByIdempotencyKeyAsync(idempotencyKey.Trim(), ct);
-            if (existing is not null)
-            {
-                return Ok(existing);
-            }
-        }
-
-        var job = await repository.CreateJobWithOutboxAsync(request, idempotencyKey, ct);
-        return AcceptedAtAction(nameof(GetById), new { id = job.Id }, job);
+        var (job, created) = await repository.CreateJobWithOutboxAsync(request, idempotencyKey, ct);
+        return created
+            ? AcceptedAtAction(nameof(GetById), new { id = job.Id }, job)
+            : Ok(job);
     }
 
     [HttpGet]

@@ -15,7 +15,7 @@ public sealed class ExportJobRepository(IOptions<DatabaseOptions> options)
 
     private NpgsqlConnection CreateConnection() => new(options.Value.ConnectionString);
 
-    public async Task<ExportJobResponse?> GetByIdempotencyKeyAsync(string key, CancellationToken ct)
+    private async Task<ExportJobResponse?> GetByIdempotencyKeyAsync(string key, CancellationToken ct)
     {
         await using var conn = CreateConnection();
         const string sql = """
@@ -29,7 +29,11 @@ public sealed class ExportJobRepository(IOptions<DatabaseOptions> options)
         return row?.ToResponse();
     }
 
-    public async Task<ExportJobResponse> CreateJobWithOutboxAsync(
+    /// <summary>
+    /// Creates the job and its outbox message atomically. When the idempotency key is already taken,
+    /// including by a concurrent request, returns the existing job with <c>Created = false</c>.
+    /// </summary>
+    public async Task<(ExportJobResponse Job, bool Created)> CreateJobWithOutboxAsync(
         CreateExportRequest request,
         string? idempotencyKey,
         CancellationToken ct)
@@ -38,6 +42,7 @@ public sealed class ExportJobRepository(IOptions<DatabaseOptions> options)
         await conn.OpenAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
+        var key = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
         var jobId = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
         var filters = new ExportFilters(
@@ -56,15 +61,17 @@ public sealed class ExportJobRepository(IOptions<DatabaseOptions> options)
             VALUES (
                 @Id, @IdempotencyKey, @Format, CAST(@FiltersJson AS jsonb), @Status,
                 0, 0, 0, 3, @CreatedAt
-            );
+            )
+            ON CONFLICT (idempotency_key) DO NOTHING;
             """;
 
-        await conn.ExecuteAsync(new CommandDefinition(
+        // On a conflict PostgreSQL waits for the competing transaction, so the winner is visible afterwards.
+        var inserted = await conn.ExecuteAsync(new CommandDefinition(
             insertJobSql,
             new
             {
                 Id = jobId,
-                IdempotencyKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim(),
+                IdempotencyKey = key,
                 Format = request.Format.ToString(),
                 FiltersJson = filtersJson,
                 Status = ExportJobStatus.Pending.ToString(),
@@ -72,6 +79,14 @@ public sealed class ExportJobRepository(IOptions<DatabaseOptions> options)
             },
             tx,
             cancellationToken: ct));
+
+        if (inserted == 0)
+        {
+            await tx.RollbackAsync(ct);
+            var existing = await GetByIdempotencyKeyAsync(key!, ct)
+                ?? throw new InvalidOperationException("Idempotency key conflict without a matching export job.");
+            return (existing, false);
+        }
 
         var message = new ExportRequestedMessage(jobId, now, RetryAttempt: 0);
         var payloadJson = JsonSerializer.Serialize(message, JsonOptions);
@@ -89,7 +104,7 @@ public sealed class ExportJobRepository(IOptions<DatabaseOptions> options)
 
         await tx.CommitAsync(ct);
 
-        return new ExportJobResponse(
+        var job = new ExportJobResponse(
             jobId,
             request.Format,
             filters,
@@ -97,6 +112,7 @@ public sealed class ExportJobRepository(IOptions<DatabaseOptions> options)
             0, 0, 0, 3,
             null, null,
             now, null, null);
+        return (job, true);
     }
 
     public async Task<ExportJobResponse?> GetByIdAsync(Guid id, CancellationToken ct)
