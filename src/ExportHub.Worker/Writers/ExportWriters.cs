@@ -118,11 +118,12 @@ public sealed class XlsxExportWriter : IExportWriter
         return Task.CompletedTask;
     }
 
-    public Task CompleteAsync(CancellationToken ct)
+    public async Task CompleteAsync(CancellationToken ct)
     {
         _worksheet.Columns().AdjustToContents(1, Math.Min(_currentRow, 100));
-        _workbook.SaveAs(_filePath);
-        return Task.CompletedTask;
+        await using var stream = File.Create(_filePath);
+        _workbook.SaveAs(stream);
+        await stream.FlushAsync(ct);
     }
 
     public ValueTask DisposeAsync()
