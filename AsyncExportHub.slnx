@@ -5,6 +5,7 @@
     <Project Path="src/ExportHub.Worker/ExportHub.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/ExportHub.IntegrationTests/ExportHub.IntegrationTests.csproj" />
     <Project Path="tests/ExportHub.Tests/ExportHub.Tests.csproj" />
   </Folder>
 </Solution>

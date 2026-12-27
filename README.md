@@ -39,7 +39,8 @@ async-export-hub/
 │   ├── ExportHub.Api/         # ASP.NET Core (.NET 10), Dapper/Npgsql, outbox relay & Swagger
 │   └── ExportHub.Worker/      # BackgroundService consumer, atomic lease & CSV/XLSX writers
 ├── tests/
-│   └── ExportHub.Tests/       # xUnit tests (policies, state transitions, CSV/XLSX writers)
+│   ├── ExportHub.Tests/       # xUnit tests (policies, state transitions, CSV/XLSX writers)
+│   └── ExportHub.IntegrationTests/ # API + worker against real PostgreSQL and RabbitMQ (Testcontainers)
 ├── web/                       # Angular standalone dashboard (UI designed with Google Stitch)
 └── docker-compose.yml         # postgres, rabbitmq, api, worker, web
 ```
@@ -72,8 +73,14 @@ Once healthy:
 
 ## Running Tests
 
-No external broker or database is required to run the unit test suite:
+The unit tests need no external broker or database:
 
 ```bash
-dotnet test -c Release
+dotnet test tests/ExportHub.Tests -c Release
+```
+
+The integration tests start disposable PostgreSQL and RabbitMQ containers, so Docker must be running:
+
+```bash
+dotnet test tests/ExportHub.IntegrationTests -c Release
 ```
