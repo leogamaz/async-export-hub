@@ -4,10 +4,10 @@
     <div class="brand">
       <div class="brand-mark" aria-hidden="true">
         <svg fill="none" height="18" viewBox="0 0 24 24" width="18">
-          <rect fill="currentColor" height="8" rx="1.5" width="8" x="3" y="3"></rect>
-          <rect fill="currentColor" fill-opacity="0.45" height="8" rx="1.5" width="8" x="13" y="3"></rect>
-          <rect fill="currentColor" fill-opacity="0.45" height="8" rx="1.5" width="8" x="3" y="13"></rect>
-          <path d="M13 17H21M17 13L21 17L17 21" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+          <path d="M12 3H6C4.89543 3 4 3.89543 4 5V18C4 19.1046 4.89543 20 6 20H18C19.1046 20 20 19.1046 20 18V12" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"></path>
+          <path d="M15 4H20V9" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"></path>
+          <path d="M11 13L20 4" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"></path>
+          <path d="M8 10H10.5M8 14H13.5" stroke="currentColor" stroke-linecap="round" stroke-width="1.75"></path>
         </svg>
       </div>
       <div class="brand-text">
@@ -17,11 +17,6 @@
     </div>
 
     <div class="topbar-right">
-      <div class="stack-pills">
-        <span class="tech-pill">.NET 10</span>
-        <span class="tech-pill">RabbitMQ</span>
-        <span class="tech-pill">PostgreSQL</span>
-      </div>
       <button type="button" class="refresh-pill" (click)="toggleAutoRefresh()">
         <span class="status-dot" [class.dot-online]="autoRefresh()" [class.dot-paused]="!autoRefresh()"></span>
         <span>{{ autoRefresh() ? 'Auto-refresh On' : 'Auto-refresh Off' }}</span>
@@ -89,20 +84,8 @@
       <div class="field">
         <label>Format</label>
         <div class="segmented" role="group" aria-label="Export format">
-          <button
-            type="button"
-            class="seg-btn"
-            [class.active]="format === 'Csv'"
-            (click)="setFormat('Csv')">
-            CSV
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            [class.active]="format === 'Xlsx'"
-            (click)="setFormat('Xlsx')">
-            XLSX
-          </button>
+          <button type="button" class="seg-btn" [class.active]="format === 'Csv'" (click)="setFormat('Csv')">CSV</button>
+          <button type="button" class="seg-btn" [class.active]="format === 'Xlsx'" (click)="setFormat('Xlsx')">XLSX</button>
         </div>
       </div>
 
@@ -162,20 +145,78 @@
   <!-- 3. Export Jobs Data Table -->
   <section class="card table-card" aria-label="Export Jobs">
     <div class="table-header">
-      <div class="table-title">
-        <h2>Export Jobs</h2>
-        <span class="count-pill tabular-nums">{{ totalCount() }}</span>
+      <div class="table-header-left">
+        <div class="table-title">
+          <h2>Export Jobs</h2>
+          <span class="count-pill tabular-nums">{{ totalCount() }}</span>
+        </div>
+
+        <div class="status-tabs" role="group" aria-label="Filter jobs by status">
+          @for (tab of statusTabs; track tab) {
+            <button
+              type="button"
+              class="tab-btn"
+              [class.active]="statusTab() === tab"
+              (click)="setStatusTab(tab)">
+              {{ tab }}
+            </button>
+          }
+        </div>
       </div>
-      <button type="button" class="btn-secondary" (click)="manualRefresh()" aria-label="Refresh export jobs">
-        <span class="material-symbols-outlined" [class.spin]="refreshing()">refresh</span>
-        <span>Refresh</span>
-      </button>
+
+      <div class="table-header-actions">
+        <button
+          type="button"
+          class="btn-secondary"
+          [disabled]="failedJobsCount() === 0 || bulkWorking()"
+          (click)="retryAllFailed()">
+          <span class="material-symbols-outlined">replay</span>
+          <span>Retry All Failed</span>
+        </button>
+        <button type="button" class="btn-secondary" (click)="manualRefresh()" aria-label="Refresh export jobs">
+          <span class="material-symbols-outlined" [class.spin]="refreshing()">refresh</span>
+          <span>Refresh</span>
+        </button>
+      </div>
     </div>
+
+    <!-- Bulk Actions Bar -->
+    @if (selectedIds().size > 0) {
+      <div class="bulk-bar">
+        <div class="bulk-left">
+          <span class="bulk-badge tabular-nums">{{ selectedIds().size }}</span>
+          <span class="bulk-text">selected</span>
+          <button type="button" class="link-btn" (click)="clearSelection()">Clear</button>
+        </div>
+        <div class="bulk-actions">
+          <button type="button" class="btn-secondary btn-sm" [disabled]="!canRetrySelected() || bulkWorking()" (click)="retrySelected()">
+            <span class="material-symbols-outlined">replay</span>
+            <span>Retry Selected</span>
+          </button>
+          <button type="button" class="btn-secondary btn-sm" [disabled]="!canCancelSelected() || bulkWorking()" (click)="cancelSelected()">
+            <span class="material-symbols-outlined">close</span>
+            <span>Cancel Selected</span>
+          </button>
+          <button type="button" class="btn-primary btn-sm" [disabled]="!canDownloadSelected()" (click)="downloadSelected()">
+            <span class="material-symbols-outlined">download</span>
+            <span>Download Selected</span>
+          </button>
+        </div>
+      </div>
+    }
 
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
+            <th class="col-check">
+              <input
+                type="checkbox"
+                class="checkbox"
+                aria-label="Select all export jobs"
+                [checked]="allVisibleSelected()"
+                (change)="toggleSelectAll()" />
+            </th>
             <th>Job ID</th>
             <th>Format</th>
             <th>Filters</th>
@@ -189,22 +230,39 @@
         <tbody>
           @if (loading() && jobs().length === 0) {
             <tr>
-              <td colspan="8" class="empty-cell">Loading export jobs…</td>
+              <td colspan="9" class="empty-cell">Loading export jobs…</td>
             </tr>
-          } @else if (jobs().length === 0) {
+          } @else if (filteredJobs().length === 0) {
             <tr>
-              <td colspan="8" class="empty-cell">
-                No export jobs yet. Use <strong>Queue Export</strong> above to dispatch your first asynchronous job.
+              <td colspan="9" class="empty-cell">
+                @if (statusTab() === 'All') {
+                  No export jobs yet. Use <strong>Queue Export</strong> above to dispatch your first asynchronous job.
+                } @else {
+                  No <strong>{{ statusTab() }}</strong> jobs on this page.
+                }
               </td>
             </tr>
           } @else {
-            @for (job of jobs(); track job.id) {
-              <tr>
-                <td class="mono cell-id">{{ shortId(job.id) }}</td>
-                <td>
+            @for (job of filteredJobs(); track job.id) {
+              <tr
+                class="clickable-row"
+                [class.row-selected]="isSelected(job.id) || activeDrawerJobId() === job.id"
+                (click)="openDrawer(job, $event)">
+                <td class="col-check">
+                  <input
+                    type="checkbox"
+                    class="checkbox"
+                    [attr.aria-label]="'Select job ' + shortId(job.id)"
+                    [checked]="isSelected(job.id)"
+                    (click)="toggleRowSelection(job.id, $event)" />
+                </td>
+                <td class="nowrap">
+                  <span class="id-pill mono">{{ shortId(job.id) }}</span>
+                </td>
+                <td class="nowrap">
                   <span class="format-badge">{{ job.format.toUpperCase() }}</span>
                 </td>
-                <td>
+                <td class="nowrap">
                   <span class="filter-chip">{{ filterLabel(job) }}</span>
                 </td>
                 <td>
@@ -220,6 +278,10 @@
                 </td>
                 <td>
                   <div class="progress-wrap">
+                    <div class="progress-meta mono tabular-nums">
+                      <span class="muted">{{ rowCountLabel(job) }}</span>
+                      <span class="pct-label" [class]="'pct-' + job.status.toLowerCase()">{{ job.progressPercent }}%</span>
+                    </div>
                     <div class="progress-track">
                       <div
                         class="progress-bar"
@@ -227,10 +289,9 @@
                         [style.width.%]="job.progressPercent">
                       </div>
                     </div>
-                    <span class="progress-label mono tabular-nums">{{ progressText(job) }}</span>
                   </div>
                 </td>
-                <td class="mono tabular-nums" [class.text-danger]="job.status === 'Failed'">
+                <td class="mono tabular-nums nowrap" [class.text-danger]="job.status === 'Failed'">
                   {{ job.attemptCount }} / {{ job.maxAttempts }}
                 </td>
                 <td class="muted nowrap">{{ relativeTime(job.createdAt) }}</td>
@@ -271,3 +332,138 @@
     </div>
   </section>
 </main>
+
+<!-- Job Details Slide-Over Drawer -->
+@if (activeDrawerJob(); as job) {
+  <div class="drawer-root" role="dialog" aria-modal="true" [attr.aria-label]="'Details for ' + shortId(job.id)">
+    <div class="drawer-backdrop" (click)="closeDrawer()"></div>
+    <aside class="drawer-panel">
+      <div class="drawer-header">
+        <div class="drawer-title">
+          <span class="id-pill mono drawer-id">{{ shortId(job.id) }}</span>
+          <span class="status-badge" [class]="'status-' + job.status.toLowerCase()">
+            <span class="badge-dot" [class.pulse]="job.status === 'Processing'"></span>
+            {{ job.status }}
+          </span>
+        </div>
+        <button type="button" class="icon-btn" aria-label="Close drawer" (click)="closeDrawer()">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+
+      <div class="drawer-body">
+        <section class="drawer-section">
+          <h3>Summary &amp; Progress</h3>
+          <div class="drawer-summary-card">
+            <div class="drawer-stats-grid">
+              <div>
+                <span class="stat-label">Format</span>
+                <span class="stat-value mono">{{ job.format.toUpperCase() }}</span>
+              </div>
+              <div>
+                <span class="stat-label">Created</span>
+                <span class="stat-value">{{ relativeTime(job.createdAt) }}</span>
+              </div>
+              <div>
+                <span class="stat-label">Attempts</span>
+                <span class="stat-value mono tabular-nums">{{ job.attemptCount }} / {{ job.maxAttempts }}</span>
+              </div>
+            </div>
+            <div class="drawer-progress">
+              <div class="progress-meta mono tabular-nums">
+                <span class="muted">{{ rowCountLabel(job) }} rows</span>
+                <span class="pct-label" [class]="'pct-' + job.status.toLowerCase()">{{ job.progressPercent }}%</span>
+              </div>
+              <div class="progress-track track-lg">
+                <div class="progress-bar" [class]="'bar-' + job.status.toLowerCase()" [style.width.%]="job.progressPercent"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="drawer-section">
+          <h3>Applied Filters</h3>
+          <div class="drawer-kv-card">
+            <div class="kv-row">
+              <span>Date Range</span>
+              <span class="mono">{{ dateRangeLabel(job) }}</span>
+            </div>
+            <div class="kv-row">
+              <span>Order Status</span>
+              <strong>{{ job.filters.status ?? 'All Statuses' }}</strong>
+            </div>
+            <div class="kv-row">
+              <span>Region</span>
+              <strong>{{ job.filters.region ?? 'All Regions' }}</strong>
+            </div>
+            <div class="kv-row">
+              <span>Simulate Failure</span>
+              <span class="mono">{{ job.filters.simulateFailure ? 'true' : 'false' }}</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="drawer-section">
+          <h3>Queue &amp; Storage Metadata</h3>
+          <div class="drawer-kv-card">
+            <div class="kv-row">
+              <span>Full Job ID</span>
+              <span class="mono kv-small">{{ job.id }}</span>
+            </div>
+            <div class="kv-row">
+              <span>Queue</span>
+              <span class="mono">{{ queueName(job) }}</span>
+            </div>
+            <div class="kv-row">
+              <span>Routing Key</span>
+              <span class="mono">{{ routingKey(job) }}</span>
+            </div>
+            @if (job.filePath) {
+              <div class="kv-row">
+                <span>Output File</span>
+                <span class="mono kv-small">{{ job.filePath }}</span>
+              </div>
+            }
+          </div>
+        </section>
+
+        <section class="drawer-section">
+          <h3>Execution Timeline</h3>
+          <div class="drawer-timeline-card">
+            <ol class="timeline">
+              @for (item of timelineFor(job); track item.title) {
+                <li>
+                  <span class="timeline-dot" [class]="item.dotClass"></span>
+                  <p class="timeline-title">{{ item.title }}</p>
+                  <span class="timeline-time mono" [class]="item.timeClass">{{ item.time }}</span>
+                </li>
+              }
+            </ol>
+          </div>
+        </section>
+      </div>
+
+      <div class="drawer-footer">
+        <div>
+          @if (job.status === 'Completed') {
+            <a class="btn-primary btn-drawer" [href]="downloadUrl(job)" download>
+              <span class="material-symbols-outlined">download</span>
+              <span>Download File</span>
+            </a>
+          } @else if (job.status === 'Pending' || job.status === 'Processing') {
+            <button type="button" class="btn-danger-outline" (click)="cancelJob(job)">
+              <span class="material-symbols-outlined">close</span>
+              <span>Cancel Job</span>
+            </button>
+          } @else {
+            <button type="button" class="btn-secondary" (click)="retryJob(job)">
+              <span class="material-symbols-outlined">replay</span>
+              <span>Retry Job</span>
+            </button>
+          }
+        </div>
+        <button type="button" class="btn-secondary" (click)="closeDrawer()">Close</button>
+      </div>
+    </aside>
+  </div>
+}

@@ -1,5 +1,7 @@
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { forkJoin, of } from 'rxjs';
+import { catchError } from 'rxjs/operators';
 import { ExportApiService } from './export-api.service';
 import {
   CreateExportRequest,
@@ -9,6 +11,15 @@ import {
   OrderRegion,
   OrderStatus,
 } from './models';
+
+export type StatusFilterTab = 'All' | 'Processing' | 'Completed' | 'Failed';
+
+interface TimelineEntry {
+  dotClass: string;
+  title: string;
+  time: string;
+  timeClass: string;
+}
 
 @Component({
   selector: 'app-root',
@@ -22,7 +33,8 @@ export class App implements OnInit, OnDestroy {
 
   readonly orderStatuses: OrderStatus[] = ['Pending', 'Paid', 'Shipped', 'Delivered', 'Cancelled'];
   readonly regions: OrderRegion[] = ['North', 'South', 'East', 'West'];
-  readonly pageSize = 10;
+  readonly statusTabs: StatusFilterTab[] = ['All', 'Processing', 'Completed', 'Failed'];
+  readonly pageSize = 20;
 
   readonly jobs = signal<ExportJob[]>([]);
   readonly totalCount = signal(0);
@@ -35,11 +47,16 @@ export class App implements OnInit, OnDestroy {
     cancelled: 0,
   });
 
+  readonly statusTab = signal<StatusFilterTab>('All');
+  readonly selectedIds = signal<Set<string>>(new Set());
+  readonly activeDrawerJobId = signal<string | null>(null);
+
   readonly loading = signal(false);
   readonly submitting = signal(false);
   readonly autoRefresh = signal(true);
-  readonly feedback = signal<{ type: 'success' | 'error'; text: string } | null>(null);
   readonly refreshing = signal(false);
+  readonly bulkWorking = signal(false);
+  readonly feedback = signal<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Form state
   format: ExportFormat = 'Csv';
@@ -49,8 +66,40 @@ export class App implements OnInit, OnDestroy {
   regionFilter = '';
   simulateFailure = false;
 
+  readonly filteredJobs = computed(() => {
+    const tab = this.statusTab();
+    const list = this.jobs();
+    if (tab === 'All') return list;
+    if (tab === 'Processing') {
+      return list.filter((j) => j.status === 'Processing' || j.status === 'Pending');
+    }
+    return list.filter((j) => j.status === tab);
+  });
+
+  readonly selectedJobs = computed(() => {
+    const ids = this.selectedIds();
+    return this.filteredJobs().filter((j) => ids.has(j.id));
+  });
+
+  readonly allVisibleSelected = computed(() => {
+    const visible = this.filteredJobs();
+    if (visible.length === 0) return false;
+    const ids = this.selectedIds();
+    return visible.every((j) => ids.has(j.id));
+  });
+
+  readonly activeDrawerJob = computed(() => {
+    const id = this.activeDrawerJobId();
+    if (!id) return null;
+    return this.jobs().find((j) => j.id === id) ?? null;
+  });
+
   readonly hasActiveJobs = computed(() =>
     this.jobs().some((j) => j.status === 'Pending' || j.status === 'Processing'),
+  );
+
+  readonly failedJobsCount = computed(() =>
+    this.jobs().filter((j) => j.status === 'Failed').length,
   );
 
   readonly successRate = computed(() => {
@@ -68,6 +117,18 @@ export class App implements OnInit, OnDestroy {
   });
 
   readonly hasNextPage = computed(() => this.page() * this.pageSize < this.totalCount());
+
+  readonly canRetrySelected = computed(() =>
+    this.selectedJobs().some((j) => j.status === 'Failed' || j.status === 'Cancelled'),
+  );
+
+  readonly canCancelSelected = computed(() =>
+    this.selectedJobs().some((j) => j.status === 'Pending' || j.status === 'Processing'),
+  );
+
+  readonly canDownloadSelected = computed(() =>
+    this.selectedJobs().some((j) => j.status === 'Completed'),
+  );
 
   ngOnInit(): void {
     this.loadJobs(true);
@@ -88,6 +149,11 @@ export class App implements OnInit, OnDestroy {
     this.format = fmt;
   }
 
+  setStatusTab(tab: StatusFilterTab): void {
+    this.statusTab.set(tab);
+    this.clearSelection();
+  }
+
   toggleAutoRefresh(): void {
     this.autoRefresh.update((v) => !v);
   }
@@ -106,6 +172,13 @@ export class App implements OnInit, OnDestroy {
         this.jobs.set(res.items);
         this.totalCount.set(res.totalCount);
         this.summary.set(res.summary);
+        // Prune selected IDs that are no longer on the current page
+        const valid = new Set(res.items.map((j) => j.id));
+        const current = this.selectedIds();
+        if (current.size > 0) {
+          const next = new Set([...current].filter((id) => valid.has(id)));
+          if (next.size !== current.size) this.selectedIds.set(next);
+        }
         this.loading.set(false);
         done?.();
       },
@@ -173,6 +246,95 @@ export class App implements OnInit, OnDestroy {
     });
   }
 
+  retryAllFailed(): void {
+    const failed = this.jobs().filter((j) => j.status === 'Failed');
+    if (failed.length === 0 || this.bulkWorking()) return;
+
+    this.bulkWorking.set(true);
+    forkJoin(failed.map((j) => this.api.retry(j.id).pipe(catchError(() => of(null))))).subscribe(() => {
+      this.bulkWorking.set(false);
+      this.showFeedback('success', `Re-queued ${failed.length} failed job(s).`);
+      this.loadJobs(false);
+    });
+  }
+
+  toggleRowSelection(jobId: string, event: Event): void {
+    event.stopPropagation();
+    const next = new Set(this.selectedIds());
+    if (next.has(jobId)) {
+      next.delete(jobId);
+    } else {
+      next.add(jobId);
+    }
+    this.selectedIds.set(next);
+  }
+
+  toggleSelectAll(): void {
+    if (this.allVisibleSelected()) {
+      this.clearSelection();
+    } else {
+      this.selectedIds.set(new Set(this.filteredJobs().map((j) => j.id)));
+    }
+  }
+
+  clearSelection(): void {
+    this.selectedIds.set(new Set());
+  }
+
+  isSelected(jobId: string): boolean {
+    return this.selectedIds().has(jobId);
+  }
+
+  retrySelected(): void {
+    const targets = this.selectedJobs().filter((j) => j.status === 'Failed' || j.status === 'Cancelled');
+    if (targets.length === 0 || this.bulkWorking()) return;
+
+    this.bulkWorking.set(true);
+    forkJoin(targets.map((j) => this.api.retry(j.id).pipe(catchError(() => of(null))))).subscribe(() => {
+      this.bulkWorking.set(false);
+      this.clearSelection();
+      this.showFeedback('success', `Re-queued ${targets.length} selected job(s).`);
+      this.loadJobs(false);
+    });
+  }
+
+  cancelSelected(): void {
+    const targets = this.selectedJobs().filter((j) => j.status === 'Pending' || j.status === 'Processing');
+    if (targets.length === 0 || this.bulkWorking()) return;
+
+    this.bulkWorking.set(true);
+    forkJoin(targets.map((j) => this.api.cancel(j.id).pipe(catchError(() => of(null))))).subscribe(() => {
+      this.bulkWorking.set(false);
+      this.clearSelection();
+      this.showFeedback('success', `Cancelled ${targets.length} selected job(s).`);
+      this.loadJobs(false);
+    });
+  }
+
+  downloadSelected(): void {
+    const targets = this.selectedJobs().filter((j) => j.status === 'Completed');
+    for (const job of targets) {
+      const link = document.createElement('a');
+      link.href = this.api.downloadUrl(job.id);
+      link.download = job.filePath ?? `orders-${this.shortId(job.id)}.${job.format.toLowerCase()}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+  }
+
+  openDrawer(job: ExportJob, event: Event): void {
+    const target = event.target as HTMLElement;
+    if (target.closest('button') || target.closest('a') || target.closest('input[type="checkbox"]')) {
+      return;
+    }
+    this.activeDrawerJobId.set(job.id);
+  }
+
+  closeDrawer(): void {
+    this.activeDrawerJobId.set(null);
+  }
+
   downloadUrl(job: ExportJob): string {
     return this.api.downloadUrl(job.id);
   }
@@ -180,12 +342,14 @@ export class App implements OnInit, OnDestroy {
   prevPage(): void {
     if (this.page() <= 1) return;
     this.page.update((p) => p - 1);
+    this.clearSelection();
     this.loadJobs(true);
   }
 
   nextPage(): void {
     if (!this.hasNextPage()) return;
     this.page.update((p) => p + 1);
+    this.clearSelection();
     this.loadJobs(true);
   }
 
@@ -203,6 +367,78 @@ export class App implements OnInit, OnDestroy {
     return parts.join(' · ');
   }
 
+  dateRangeLabel(job: ExportJob): string {
+    if (!job.filters.fromDate && !job.filters.toDate) return 'All dates';
+    return `${job.filters.fromDate ?? 'Any'} – ${job.filters.toDate ?? 'Any'}`;
+  }
+
+  queueName(job: ExportJob): string {
+    return job.status === 'Failed' ? 'exports.dlq' : 'exports.jobs';
+  }
+
+  routingKey(job: ExportJob): string {
+    return job.status === 'Failed' ? 'export.dead' : 'export.requested';
+  }
+
+  timelineFor(job: ExportJob): TimelineEntry[] {
+    const entries: TimelineEntry[] = [
+      {
+        dotClass: 'dot-success',
+        title: 'Queued via transactional outbox',
+        time: this.relativeTime(job.createdAt),
+        timeClass: 'muted',
+      },
+    ];
+
+    if (job.startedAt) {
+      entries.push({
+        dotClass: job.status === 'Processing' ? 'dot-info pulse' : 'dot-success',
+        title: `Picked up by worker (attempt ${job.attemptCount}/${job.maxAttempts})`,
+        time: this.relativeTime(job.startedAt),
+        timeClass: job.status === 'Processing' ? 'text-info' : 'muted',
+      });
+    } else if (job.status === 'Pending') {
+      entries.push({
+        dotClass: 'dot-neutral',
+        title: 'Waiting for available worker',
+        time: 'Queued',
+        timeClass: 'muted',
+      });
+    }
+
+    if (job.status === 'Processing') {
+      entries.push({
+        dotClass: 'dot-info pulse',
+        title: `Streaming rows: ${job.processedRows.toLocaleString('en-US')} / ${job.totalRows.toLocaleString('en-US')}`,
+        time: 'In progress',
+        timeClass: 'text-info',
+      });
+    } else if (job.status === 'Completed' && job.completedAt) {
+      entries.push({
+        dotClass: 'dot-success',
+        title: `Exported ${job.processedRows.toLocaleString('en-US')} rows (${job.format.toUpperCase()})`,
+        time: this.relativeTime(job.completedAt),
+        timeClass: 'text-success',
+      });
+    } else if (job.status === 'Failed' && job.completedAt) {
+      entries.push({
+        dotClass: 'dot-danger',
+        title: job.errorMessage ?? 'Exhausted retry attempts — routed to DLQ',
+        time: this.relativeTime(job.completedAt),
+        timeClass: 'text-danger',
+      });
+    } else if (job.status === 'Cancelled' && job.completedAt) {
+      entries.push({
+        dotClass: 'dot-neutral',
+        title: 'Cancelled by operator',
+        time: this.relativeTime(job.completedAt),
+        timeClass: 'muted',
+      });
+    }
+
+    return entries;
+  }
+
   relativeTime(iso: string): string {
     const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
     if (diffSec < 60) return `${diffSec}s ago`;
@@ -213,13 +449,11 @@ export class App implements OnInit, OnDestroy {
     return `${Math.floor(hr / 24)}d ago`;
   }
 
-  progressText(job: ExportJob): string {
-    const processed = job.processedRows.toLocaleString('en-US');
-    const total = job.totalRows.toLocaleString('en-US');
+  rowCountLabel(job: ExportJob): string {
     if (job.totalRows === 0) {
-      return job.status === 'Completed' ? '0 / 0 · 100%' : 'Waiting for count…';
+      return job.status === 'Completed' ? '0 / 0' : 'Waiting…';
     }
-    return `${processed} / ${total} · ${job.progressPercent}%`;
+    return `${job.processedRows.toLocaleString('en-US')} / ${job.totalRows.toLocaleString('en-US')}`;
   }
 
   private showFeedback(type: 'success' | 'error', text: string): void {
