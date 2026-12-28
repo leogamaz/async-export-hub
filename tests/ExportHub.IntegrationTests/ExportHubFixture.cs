@@ -108,7 +108,10 @@ public sealed class ExportHubFixture : IAsyncLifetime
         if (!response.IsSuccessStatusCode) return null;
 
         var job = await response.Content.ReadFromJsonAsync<JsonNode>();
-        return new JobSnapshot(job!["status"]!.GetValue<string>(), job["processedRows"]!.GetValue<int>());
+        return new JobSnapshot(
+            job!["status"]!.GetValue<string>(),
+            job["processedRows"]!.GetValue<int>(),
+            job["attemptCount"]!.GetValue<int>());
     }
 
     public async Task<JobSnapshot?> WaitForJobAsync(Guid id, Func<JobSnapshot, bool> condition, TimeSpan timeout)
@@ -126,8 +129,11 @@ public sealed class ExportHubFixture : IAsyncLifetime
         return job;
     }
 
-    /// <summary>Waits until the main queue holds exactly this many messages that no worker has taken.</summary>
-    public async Task WaitForReadyMessagesAsync(uint expected, TimeSpan timeout)
+    /// <summary>Waits until the queue holds exactly this many messages that no worker has taken.</summary>
+    public async Task WaitForReadyMessagesAsync(
+        uint expected,
+        TimeSpan timeout,
+        string queue = RabbitMqConstants.MainQueue)
     {
         var factory = new ConnectionFactory { Uri = new Uri(_rabbit.GetConnectionString()) };
         await using var connection = await factory.CreateConnectionAsync();
@@ -137,13 +143,13 @@ public sealed class ExportHubFixture : IAsyncLifetime
         uint ready;
         do
         {
-            ready = await channel.MessageCountAsync(RabbitMqConstants.MainQueue);
+            ready = await channel.MessageCountAsync(queue);
             if (ready == expected) return;
             await Task.Delay(50);
         }
         while (DateTime.UtcNow < deadline);
 
-        Assert.Fail($"Expected {expected} ready message(s) in {RabbitMqConstants.MainQueue}, found {ready}.");
+        Assert.Fail($"Expected {expected} ready message(s) in {queue}, found {ready}.");
     }
 
     /// <summary>Simulates an outage: drops open connections and refuses new ones, or accepts them again.</summary>
@@ -167,7 +173,7 @@ public sealed class ExportHubFixture : IAsyncLifetime
     }
 }
 
-public sealed record JobSnapshot(string Status, int ProcessedRows);
+public sealed record JobSnapshot(string Status, int ProcessedRows, int AttemptCount);
 
 public sealed class RunningWorker(ExportConsumerService service) : IAsyncDisposable
 {

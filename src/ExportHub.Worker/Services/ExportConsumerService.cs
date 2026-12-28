@@ -16,6 +16,7 @@ public sealed class ExportConsumerService(
     IOptions<WorkerOptions> workerOptions,
     ILogger<ExportConsumerService> logger) : BackgroundService
 {
+    private const string AbandonedJobError = "The worker stopped responding during the last allowed attempt.";
     private static readonly TimeSpan RequeueDelay = TimeSpan.FromSeconds(2);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string _workerId = $"{Environment.MachineName}-{Guid.NewGuid().ToString("N")[..8]}";
@@ -144,6 +145,14 @@ public sealed class ExportConsumerService(
                 logger.LogInformation("Skipping job {JobId} (current status: {Status}); acking duplicate delivery.", message.JobId, currentStatus);
                 await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
             }
+            else if (await repository.FailAbandonedJobAsync(message.JobId, AbandonedJobError, stoppingToken) is { } attempts)
+            {
+                logger.LogError("Job {JobId} was abandoned on its last attempt ({Attempts}); routing to DLQ.", message.JobId, attempts);
+                await PublishAsync(
+                    channel, RabbitMqConstants.DeadLetterExchange, RabbitMqConstants.DeadLetterRoutingKey,
+                    message.JobId, attempts, stoppingToken);
+                await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
+            }
             else
             {
                 logger.LogInformation("Job {JobId} is leased by another worker; requeueing after brief pause.", message.JobId);
@@ -235,17 +244,6 @@ public sealed class ExportConsumerService(
             TryDelete(tempPath);
             var decision = RetryPolicy.Decide(job.AttemptCount, job.MaxAttempts);
 
-            var payload = JsonSerializer.Serialize(
-                new ExportRequestedMessage(job.Id, DateTimeOffset.UtcNow, job.AttemptCount),
-                JsonOptions);
-            var body = Encoding.UTF8.GetBytes(payload);
-            var props = new BasicProperties
-            {
-                Persistent = true,
-                ContentType = "application/json",
-                MessageId = Guid.NewGuid().ToString()
-            };
-
             bool stillOwned;
             if (decision.ShouldRetry)
             {
@@ -266,16 +264,29 @@ public sealed class ExportConsumerService(
                 return;
             }
 
-            await channel.BasicPublishAsync(
-                exchange: decision.Exchange,
-                routingKey: decision.RoutingKey,
-                mandatory: true,
-                basicProperties: props,
-                body: body,
-                cancellationToken: stoppingToken);
-
+            await PublishAsync(channel, decision.Exchange, decision.RoutingKey, job.Id, job.AttemptCount, stoppingToken);
             await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
         }
+    }
+
+    private static async Task PublishAsync(
+        IChannel channel, string exchange, string routingKey, Guid jobId, int attempt, CancellationToken ct)
+    {
+        var payload = JsonSerializer.Serialize(new ExportRequestedMessage(jobId, DateTimeOffset.UtcNow, attempt), JsonOptions);
+        var props = new BasicProperties
+        {
+            Persistent = true,
+            ContentType = "application/json",
+            MessageId = Guid.NewGuid().ToString()
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: exchange,
+            routingKey: routingKey,
+            mandatory: true,
+            basicProperties: props,
+            body: Encoding.UTF8.GetBytes(payload),
+            cancellationToken: ct);
     }
 
     private static void TryDelete(string? path)
