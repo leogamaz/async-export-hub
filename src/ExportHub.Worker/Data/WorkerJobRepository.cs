@@ -42,6 +42,7 @@ public sealed class WorkerJobRepository(IOptions<DatabaseOptions> options)
             WHERE id = @JobId
               AND status IN ('Pending', 'Processing')
               AND (lease_expires_at IS NULL OR lease_expires_at <= @Now)
+              AND attempt_count < max_attempts
             RETURNING id, format, filters_json::text AS filters_json, status, attempt_count, max_attempts;
             """;
 
@@ -73,6 +74,31 @@ public sealed class WorkerJobRepository(IOptions<DatabaseOptions> options)
         }
 
         return (null, null);
+    }
+
+    /// <summary>
+    /// Fails a job whose last attempt ended without reporting back, e.g. because the worker crashed.
+    /// Returns the number of attempts made, or null when the job is still leased or has attempts left.
+    /// </summary>
+    public async Task<int?> FailAbandonedJobAsync(Guid jobId, string errorMessage, CancellationToken ct)
+    {
+        await using var conn = CreateConnection();
+        return await conn.ExecuteScalarAsync<int?>(new CommandDefinition(
+            """
+            UPDATE export_jobs
+            SET status = 'Failed',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                error_message = @ErrorMessage,
+                completed_at = @Now
+            WHERE id = @JobId
+              AND status = 'Processing'
+              AND (lease_expires_at IS NULL OR lease_expires_at <= @Now)
+              AND attempt_count >= max_attempts
+            RETURNING attempt_count;
+            """,
+            new { JobId = jobId, ErrorMessage = errorMessage, Now = DateTimeOffset.UtcNow },
+            cancellationToken: ct));
     }
 
     public async Task<int> CountMatchingOrdersAsync(ExportFilters filters, CancellationToken ct)
@@ -254,6 +280,7 @@ public sealed class WorkerJobRepository(IOptions<DatabaseOptions> options)
         return affected > 0;
     }
 
+    /// <summary>Gives the job back on shutdown. The interrupted attempt does not count toward the limit.</summary>
     public async Task ReleaseLeaseAsync(Guid jobId, string leaseOwner, CancellationToken ct)
     {
         await using var conn = CreateConnection();
@@ -261,7 +288,8 @@ public sealed class WorkerJobRepository(IOptions<DatabaseOptions> options)
             """
             UPDATE export_jobs
             SET lease_owner = NULL,
-                lease_expires_at = NULL
+                lease_expires_at = NULL,
+                attempt_count = attempt_count - 1
             WHERE id = @JobId
               AND lease_owner = @LeaseOwner
               AND status = 'Processing';
