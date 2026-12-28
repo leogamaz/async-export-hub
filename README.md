@@ -6,6 +6,8 @@ An asynchronous e-commerce order export platform built with **.NET 10**, **Rabbi
 
 Designed as a compact, production-style reference implementation demonstrating reliable messaging patterns: **transactional outbox**, **atomic worker leases**, **manual acknowledgements**, **exponential-backoff retry queues with DLQ**, **idempotent job creation**, **keyset-paginated batch export**, and **graceful cancellation**.
 
+![Dashboard listing export jobs in pending, completed, cancelled and failed states](docs/dashboard.png)
+
 ## Architecture
 
 ```mermaid
@@ -17,7 +19,7 @@ flowchart LR
     W -->|"4. Atomic lease +<br/>500-row batches"| PG
     W -->|"5. CSV / XLSX"| VOL[("Shared Volume<br/>exports_data")]
     API -.->|"Download stream"| VOL
-    W -.->|"Transient error"| RETRY["Retry Queues (TTL)<br/>5s → 15s → 45s"]
+    W -.->|"Transient error"| RETRY["Retry Queues (TTL)<br/>5s → 15s"]
     RETRY -.->|"Dead-letter back"| RMQ
     W -.->|"Exhausted attempts"| DLQ["exports.dlq"]
 ```
@@ -25,10 +27,10 @@ flowchart LR
 ## Key Engineering Decisions
 
 - **Transactional Outbox (`outbox_messages`)** — `POST /api/v1/exports` writes the `export_jobs` row and the `outbox_messages` row inside a single PostgreSQL transaction and returns `202 Accepted`. A background relay inside the API publishes pending messages with RabbitMQ publisher confirms and marks `published_at`.
-- **Atomic Worker Lease** — Before processing, the worker executes a conditional `UPDATE` checking status and `lease_expires_at`. Two worker instances never process the same job concurrently. Leases are extended on every 500-row batch and released on graceful shutdown (`SIGTERM`).
-- **Explicit RabbitMQ Topology** — Direct exchanges and durable queues with manual acknowledgements (`prefetch = 1`). Failed jobs are routed through TTL-based retry queues (`5s`, `15s`, `45s`) before landing in `exports.dlq` after `max_attempts` (default `3`).
+- **Atomic Worker Lease** — Before processing, the worker executes a conditional `UPDATE` checking status and `lease_expires_at`. Leases are extended on every 500-row batch and released on graceful shutdown (`SIGTERM`). Final status updates require the current lease, so a worker that lost it cannot overwrite a cancelled job or the work of another instance.
+- **Explicit RabbitMQ Topology** — Direct exchanges and durable queues with manual acknowledgements (`prefetch = 1`). With the default of 3 attempts, a failing job waits `5s` and then `15s` in TTL-based retry queues before landing in `exports.dlq`. A third `45s` queue is used only by jobs with a higher `max_attempts`.
 - **Idempotency** — Clients can pass `Idempotency-Key` on `POST /api/v1/exports` to safely retry requests without creating duplicate export jobs.
-- **Keyset-Paginated Batch Writers** — Orders are read in 500-row batches (`WHERE id > @lastId ORDER BY id LIMIT 500`) and streamed into UTF-8 **CSV** (with RFC 4180 escaping) or **ClosedXML XLSX** temp files, then atomically renamed on completion.
+- **Keyset-Paginated Batch Writers** — Orders are read in 500-row batches (`WHERE id > @lastId ORDER BY id LIMIT 500`) and written to a temp file that is atomically renamed on completion. **CSV** (UTF-8, RFC 4180 escaping) is streamed to disk batch by batch. **XLSX** is built in memory by ClosedXML and saved at the end, so CSV is the better choice for very large exports.
 - **Demo Failure Simulation** — Toggle *"Simulate transient failure (demo retry / DLQ)"* in the UI (or pass `"simulateFailure": true`) to watch the retry counter climb from `1/3` to `3/3` and route to the DLQ.
 - **Automatic Seed Data** — On first startup, the API initializes the schema and seeds **5,000 synthetic e-commerce orders** using PostgreSQL binary `COPY` (idempotent).
 
@@ -86,3 +88,7 @@ The integration tests start disposable PostgreSQL and RabbitMQ containers, so Do
 ```bash
 dotnet test tests/ExportHub.IntegrationTests -c Release
 ```
+
+## License
+
+[MIT](LICENSE)
